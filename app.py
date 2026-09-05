@@ -48,17 +48,14 @@ def get_audio_streams(video_path):
 # GET SUBTITLE STREAMS
 
 def get_subtitle_streams(video_path):
-
     command = [
-
         "ffprobe",
         "-v", "error",
         "-select_streams", "s",
         "-show_entries",
-        "stream=index:stream_tags=language",
+        "stream=index,codec_name,codec_long_name:stream_tags=language,title",
         "-of", "json",
         video_path
-
     ]
 
     result = subprocess.run(
@@ -71,7 +68,6 @@ def get_subtitle_streams(video_path):
     data = json.loads(result.stdout)
 
     return data.get("streams", [])
-
 
 # EXTRACT SUBTITLE
 
@@ -349,6 +345,7 @@ def index():
         "index.html",
 
         output_video=output_video,
+                    video_file=video_file,
 
         subtitle_tracks=subtitle_tracks,
 
