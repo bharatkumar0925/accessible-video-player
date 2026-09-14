@@ -48,6 +48,7 @@ def get_audio_streams(video_path):
 # GET SUBTITLE STREAMS
 
 def get_subtitle_streams(video_path):
+    """Return subtitle streams with codec/language/title information."""
     command = [
         "ffprobe",
         "-v", "error",
@@ -65,48 +66,124 @@ def get_subtitle_streams(video_path):
         text=True
     )
 
-    data = json.loads(result.stdout)
+    if result.returncode != 0:
+        print("ffprobe subtitle error:")
+        print(result.stderr)
+        return []
+
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return []
 
     return data.get("streams", [])
 
+
 # EXTRACT SUBTITLE
 
-def extract_subtitle(
-    video_path,
-    stream_index,
-    output_file
-):
-
+def extract_subtitle(video_path, stream_index, output_file):
+    """Extract a text subtitle stream as SRT."""
     command = [
-
         "ffmpeg",
-
+        "-hide_banner",
+        "-loglevel", "error",
         "-i", video_path,
-
         "-map", f"0:{stream_index}",
-
+        "-c:s", "srt",
         output_file,
-
         "-y"
-
     ]
 
-    subprocess.run(command)
+    result = subprocess.run(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True
+    )
+
+    if result.returncode != 0:
+        print(f"Subtitle extraction failed for stream {stream_index}:")
+        print(result.stderr)
+        return False
+
+    if not os.path.exists(output_file) or os.path.getsize(output_file) == 0:
+        print(f"Subtitle extraction produced an empty file for stream {stream_index}.")
+        return False
+
+    return True
+
+
+def extract_subtitle_as_vtt(video_path, stream_index, output_file):
+    """Extract a WebVTT subtitle stream directly."""
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel", "error",
+        "-i", video_path,
+        "-map", f"0:{stream_index}",
+        "-c:s", "webvtt",
+        output_file,
+        "-y"
+    ]
+
+    result = subprocess.run(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True
+    )
+
+    if result.returncode != 0:
+        print(f"WebVTT extraction failed for stream {stream_index}:")
+        print(result.stderr)
+        return False
+
+    return os.path.exists(output_file) and os.path.getsize(output_file) > 0
 
 
 # CONVERT TO VTT
 
-def convert_to_vtt(
-    input_file,
-    output_file
-):
+def convert_to_vtt(input_file, output_file):
+    """Convert a known SRT file to WebVTT."""
+    try:
+        if not os.path.exists(input_file) or os.path.getsize(input_file) == 0:
+            print(f"Cannot convert empty/missing subtitle: {input_file}")
+            return False
 
-    subs = pysubs2.load(input_file)
+        subs = pysubs2.load(input_file, format_="srt")
+        subs.save(output_file, format_="vtt")
 
-    subs.save(
-        output_file,
-        format_="vtt"
-    )
+        return os.path.exists(output_file) and os.path.getsize(output_file) > 0
+
+    except Exception as e:
+        print(f"Subtitle conversion failed for {input_file}: {e}")
+        return False
+
+
+def convert_uploaded_subtitle_to_vtt(input_file, output_file, ext):
+    """Convert an uploaded text subtitle to WebVTT."""
+    format_map = {
+        ".srt": "srt",
+        ".ass": "ass",
+        ".ssa": "ssa"
+    }
+
+    format_name = format_map.get(ext)
+    if not format_name:
+        return False
+
+    try:
+        if not os.path.exists(input_file) or os.path.getsize(input_file) == 0:
+            return False
+
+        subs = pysubs2.load(input_file, format_=format_name)
+        subs.save(output_file, format_="vtt")
+
+        return os.path.exists(output_file) and os.path.getsize(output_file) > 0
+
+    except Exception as e:
+        print(f"Uploaded subtitle conversion failed: {e}")
+        return False
 
 
 # CREATE VIDEO WITH SELECTED AUDIO
@@ -271,74 +348,81 @@ def index():
             output_video = output_name
 
             # SUBTITLE EXTRACTION
+            #
+            # Only text subtitle codecs are converted.
+            # PGS/DVD image subtitles are skipped because they are not
+            # text subtitles and cannot be parsed by pysubs2.
 
             subtitle_streams = get_subtitle_streams(video_path)
 
-            for i, stream in enumerate(
+            supported_codecs = {
+                "subrip",
+                "ass",
+                "ssa",
+                "webvtt"
+            }
 
-                subtitle_streams
+            for i, stream in enumerate(subtitle_streams):
 
-            ):
-
-                language = stream.get(
-
-                    "tags",
-
-                    {}
-
-                ).get(
-
-                    "language",
-
-                    f"sub{i}"
-
+                codec = (
+                    stream.get("codec_name", "")
+                    .strip()
+                    .lower()
                 )
+
+                tags = stream.get("tags", {})
+
+                language = tags.get("language") or f"sub{i}"
+                title = tags.get("title", "").strip()
+
+                if codec not in supported_codecs:
+                    print(
+                        f"Skipping subtitle stream {stream.get('index')}: "
+                        f"codec={codec or 'unknown'}"
+                    )
+                    continue
+
+                display_name = language
+                if title:
+                    display_name = f"{language} - {title}"
 
                 srt_name = f"{language}_{i}.srt"
-
                 vtt_name = f"{language}_{i}.vtt"
 
-                srt_path    = os.path.join(
+                srt_path = os.path.join(SUBTITLE_FOLDER, srt_name)
+                vtt_path = os.path.join(SUBTITLE_FOLDER, vtt_name)
 
-                    SUBTITLE_FOLDER,
+                if codec == "webvtt":
+                    success = extract_subtitle_as_vtt(
+                        video_path,
+                        stream["index"],
+                        vtt_path
+                    )
+                else:
+                    success = extract_subtitle(
+                        video_path,
+                        stream["index"],
+                        srt_path
+                    )
 
-                    srt_name
+                    if success:
+                        success = convert_to_vtt(
+                            srt_path,
+                            vtt_path
+                        )
 
-                )
-
-                vtt_path = os.path.join(
-
-                    SUBTITLE_FOLDER,
-
-                    vtt_name
-
-                )
-
-                extract_subtitle(
-
-                    video_path,
-
-                    stream["index"],
-
-                    srt_path
-
-                )
-
-                convert_to_vtt(
-
-                    srt_path,
-
-                    vtt_path
-
-                )
+                if not success:
+                    print(
+                        f"Skipping subtitle stream {stream.get('index')} "
+                        f"because extraction/conversion failed."
+                    )
+                    continue
 
                 subtitle_tracks.append({
-
                     "file": vtt_name,
-
-                    "lang": language
-
+                    "lang": display_name
                 })
+
 
     return render_template(
 
@@ -385,21 +469,43 @@ def upload_subtitle():
 
     )
 
-    ext = os.path.splitext(
+    ext = os.path.splitext(subtitle.filename)[1].lower()
 
-        subtitle.filename
+    if ext == ".vtt":
+        try:
+            with open(input_path, "r", encoding="utf-8-sig") as f:
+                content = f.read()
 
-    )[1].lower()
+            if not content.lstrip().startswith("WEBVTT"):
+                return jsonify({
+                    "error": "The uploaded .vtt file is not valid WebVTT."
+                }), 400
 
-    if ext != ".vtt":
+            with open(vtt_path, "w", encoding="utf-8") as f:
+                f.write(content)
 
-        convert_to_vtt(
+        except UnicodeDecodeError:
+            return jsonify({
+                "error": "Could not read the VTT file as UTF-8."
+            }), 400
 
+    elif ext in {".srt", ".ass", ".ssa"}:
+        success = convert_uploaded_subtitle_to_vtt(
             input_path,
-
-            vtt_path
-
+            vtt_path,
+            ext
         )
+
+        if not success:
+            return jsonify({
+                "error": "Could not convert the uploaded subtitle."
+            }), 400
+
+    else:
+        return jsonify({
+            "error": "Unsupported subtitle format."
+        }), 400
+
 
     return jsonify({
 
