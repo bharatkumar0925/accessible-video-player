@@ -75,6 +75,11 @@ video {
     border-radius: 12px;
 }
 
+/* Hide Plyr's built-in overlay so only #live-subtitle shows (prevents double subtitles) */
+.plyr__captions {
+    display: none !important;
+}
+
 .subtitle-panel {
     margin-top: 25px;
 }
@@ -99,7 +104,6 @@ video {
     cursor: pointer;
     user-select: none;
 }
-/* ── END ── */
 
 /* ── subtitle line navigation + loop row ── */
 .subtitle-nav-row {
@@ -139,7 +143,59 @@ video {
     cursor: pointer;
     user-select: none;
 }
-/* ── END ── */
+
+/* ── subtitle delay / sync row ── */
+.subtitle-delay-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 16px;
+    padding: 12px 14px;
+    background: #1e1e1e;
+    border-radius: 10px;
+}
+
+.subtitle-delay-row span.delay-title {
+    font-size: 14px;
+    font-weight: bold;
+    margin-right: 4px;
+}
+
+.subtitle-delay-row button {
+    padding: 7px 11px;
+    font-size: 13px;
+    background: #333;
+}
+
+.subtitle-delay-row button:hover {
+    background: #444;
+}
+
+.subtitle-delay-row button.reset-btn {
+    background: #555;
+}
+
+.subtitle-delay-row button.reset-btn:hover {
+    background: #666;
+}
+
+.subtitle-delay-row input[type="number"] {
+    width: 90px;
+    padding: 7px 8px;
+    border: none;
+    border-radius: 6px;
+    background: #2a2a2a;
+    color: white;
+    font-size: 14px;
+    text-align: center;
+}
+
+.delay-hint {
+    font-size: 12px;
+    color: #aaa;
+    margin-left: 4px;
+}
 
 #live-subtitle {
     margin-top: 20px;
@@ -200,11 +256,12 @@ video {
             kind="subtitles"
             label="{{ track.lang }}"
             srclang="{{ track.lang }}"
-            src="{{ url_for('static', filename='subtitles/' + track.file) }}">
+            src="{{ url_for('static', filename='subtitles/' + track.file) }}"
+            {% if loop.first %}default{% endif %}>
         {% endfor %}
     </video>
 
-    <!-- EXTERNAL SUBTITLE + SR TOGGLE -->
+    <!-- EXTERNAL SUBTITLE + CONTROLS -->
     <div class="subtitle-panel">
         <h3>Upload External Subtitle</h3>
         <br>
@@ -226,7 +283,30 @@ video {
         <p id="sr-toggle-desc" style="font-size: 13px; color: #aaa; margin-top: 6px;">
             Subtitles remain visible on screen when this is off.
         </p>
-        <!-- END -->
+
+        <!-- Subtitle Delay / Sync Adjustment -->
+        <div class="subtitle-delay-row">
+            <span class="delay-title">Subtitle Delay:</span>
+            <button type="button" onclick="adjustSubtitleDelay(-1000)">-1s</button>
+            <button type="button" onclick="adjustSubtitleDelay(-100)">-100ms</button>
+            <button type="button" onclick="adjustSubtitleDelay(-50)">-50ms</button>
+
+            <input
+                type="number"
+                id="subtitleDelayInput"
+                value="0"
+                step="50"
+                onchange="setSubtitleDelay(parseInt(this.value, 10) || 0)"
+                aria-label="Subtitle delay in milliseconds">
+            <span style="font-size: 14px;">ms</span>
+
+            <button type="button" onclick="adjustSubtitleDelay(50)">+50ms</button>
+            <button type="button" onclick="adjustSubtitleDelay(100)">+100ms</button>
+            <button type="button" onclick="adjustSubtitleDelay(1000)">+1s</button>
+            <button type="button" class="reset-btn" onclick="setSubtitleDelay(0)">Reset</button>
+
+            <span id="delayStatusText" class="delay-hint">(0.00s — on time)</span>
+        </div>
 
         <!-- subtitle-line navigation + loop -->
         <div class="subtitle-nav-row">
@@ -250,10 +330,9 @@ video {
                 <label for="loopLineToggle">Enable loop</label>
             </div>
         </div>
-        <!-- END -->
     </div>
 
-    <!-- LIVE SUBTITLE (always visible) -->
+    <!-- LIVE SUBTITLE (single visible display) -->
     <div id="live-subtitle"></div>
 
     <!-- SCREEN READER (controlled by toggle) -->
@@ -267,19 +346,20 @@ video {
 <script src="https://cdn.plyr.io/3.7.8/plyr.polyfilled.js"></script>
 
 <script>
-    const video          = document.getElementById("player");
+const video          = document.getElementById("player");
 const captionReader  = document.getElementById("caption-reader");
 const liveSubtitle   = document.getElementById("live-subtitle");
 
-// player instance made global so nav/loop functions can read the active caption track
 let player = null;
-
-// ── tracks whether SR announcements are enabled ──
 let srAnnouncementsEnabled = true;
 
-// Decodes any HTML-escaped entities (e.g. "&lt;i&gt;" -> "<i>") so that
-// cue markup renders correctly instead of showing raw tags on screen.
-// Safe to call even if the text has no entities at all.
+let activeTextTrack   = null;
+let lastActiveCue     = null;
+let subtitleDelayMs   = 0;
+
+let loopEnabled = false;
+let loopSegment = null;
+
 function decodeEntities(str) {
     const txt = document.createElement("textarea");
     txt.innerHTML = str;
@@ -294,27 +374,126 @@ function htmlToText(html) {
 
 function toggleSRAnnouncements(enabled) {
     srAnnouncementsEnabled = enabled;
-    // If turned off, clear any current announcement immediately
     if (!enabled) {
         captionReader.textContent = "";
     }
 }
-// ── END ──
 
-// ── subtitle-line navigation + loop state ──
-// Instead of trusting Plyr's currentTrack index (unreliable, can lag or
-// report -1), we track the actual active track/cue straight from the
-// cuechange events that already fire for every track. This is what
-// drives liveSubtitle, so it's always accurate to what's on screen.
-let lastActiveTrack = null;
-let lastActiveCue   = null;
+// ── Subtitle Delay / Offset Logic ──
+function applyDelayToTrack(track) {
+    if (!track || !track.cues) return;
+    const offsetSec = subtitleDelayMs / 1000;
 
-let loopEnabled = false;
-let loopSegment = null; // { startTime, endTime } of the block being looped
+    for (let i = 0; i < track.cues.length; i++) {
+        const cue = track.cues[i];
+        if (cue._origStart === undefined) {
+            cue._origStart = cue.startTime;
+            cue._origEnd   = cue.endTime;
+        }
+        const duration = Math.max(0.05, cue._origEnd - cue._origStart);
+        const newStart = Math.max(0, cue._origStart + offsetSec);
+        cue.startTime  = newStart;
+        cue.endTime    = newStart + duration;
+    }
+}
 
-function noteActiveCue(track, cue) {
-    lastActiveTrack = track;
-    lastActiveCue = cue;
+function updateDelayUI() {
+    const input = document.getElementById("subtitleDelayInput");
+    const status = document.getElementById("delayStatusText");
+    if (input) input.value = subtitleDelayMs;
+
+    if (status) {
+        const sec = (Math.abs(subtitleDelayMs) / 1000).toFixed(2);
+        if (subtitleDelayMs < 0) {
+            status.textContent = `(${sec}s earlier / before)`;
+        } else if (subtitleDelayMs > 0) {
+            status.textContent = `(${sec}s later / after)`;
+        } else {
+            status.textContent = `(0.00s — on time)`;
+        }
+    }
+}
+
+function setSubtitleDelay(newDelayMs) {
+    subtitleDelayMs = Number.isFinite(newDelayMs) ? newDelayMs : 0;
+    updateDelayUI();
+
+    const track = resolveActiveTrack();
+    if (track) {
+        applyDelayToTrack(track);
+        renderActiveCues(track);
+    }
+}
+
+function adjustSubtitleDelay(deltaMs) {
+    setSubtitleDelay(subtitleDelayMs + deltaMs);
+}
+// ── END Delay Logic ──
+
+function renderActiveCues(track) {
+    if (!track || !track.activeCues || track.activeCues.length === 0) {
+        liveSubtitle.innerHTML = "";
+        return;
+    }
+
+    const uniqueLines = [];
+    const seen = new Set();
+
+    for (let i = 0; i < track.activeCues.length; i++) {
+        const safeText = decodeEntities(track.activeCues[i].text).trim();
+        if (safeText && !seen.has(safeText)) {
+            seen.add(safeText);
+            uniqueLines.push(safeText);
+        }
+    }
+
+    const combinedHTML = uniqueLines.join("<br>");
+    liveSubtitle.innerHTML = combinedHTML;
+    lastActiveCue = track.activeCues[0];
+
+    if (srAnnouncementsEnabled) {
+        const plain = htmlToText(combinedHTML);
+        // Clear briefly so identical consecutive lines still re-trigger screen readers
+        captionReader.textContent = "";
+        setTimeout(() => {
+            if (srAnnouncementsEnabled) {
+                captionReader.textContent = plain;
+            }
+        }, 10);
+    }
+}
+
+function bindTrack(track) {
+    if (!track) return;
+
+    for (let i = 0; i < video.textTracks.length; i++) {
+        if (video.textTracks[i] !== track) {
+            video.textTracks[i].mode = "disabled";
+        }
+    }
+
+    // Keep track in "showing" so cuechange fires reliably;
+    // CSS (.plyr__captions { display: none }) prevents double rendering
+    track.mode = "showing";
+    activeTextTrack = track;
+
+    const onLoadedOrChange = () => {
+        applyDelayToTrack(track);
+        renderActiveCues(track);
+    };
+
+    if (!track._boundCustomEvents) {
+        track._boundCustomEvents = true;
+        track.addEventListener("cuechange", () => {
+            renderActiveCues(track);
+        });
+    }
+
+    if (track.cues && track.cues.length > 0) {
+        onLoadedOrChange();
+    } else {
+        setTimeout(onLoadedOrChange, 200);
+    }
 }
 
 function getSortedCues(track) {
@@ -322,17 +501,9 @@ function getSortedCues(track) {
     return Array.from(track.cues).sort((a, b) => a.startTime - b.startTime);
 }
 
-// Best-effort resolution of "the track currently showing captions",
-// used as a fallback when no cuechange has fired yet (e.g. right at start).
 function resolveActiveTrack() {
-    if (lastActiveTrack) return lastActiveTrack;
-
-    for (let i = 0; i < video.textTracks.length; i++) {
-        const t = video.textTracks[i];
-        if (t.mode === "showing" && t.cues && t.cues.length > 0) return t;
-    }
-
-    return video.textTracks.length > 0 ? video.textTracks[0] : null;
+    if (activeTextTrack) return activeTextTrack;
+    return video && video.textTracks.length > 0 ? video.textTracks[0] : null;
 }
 
 function jumpToPreviousLine() {
@@ -340,15 +511,13 @@ function jumpToPreviousLine() {
     const cues = getSortedCues(track);
 
     if (cues.length === 0) {
-        alert("No subtitle track is active yet. Make sure captions are showing, then try again.");
+        alert("No subtitle track is active yet.");
         return;
     }
 
     const t = video.currentTime;
     let target = null;
 
-    // small buffer so pressing "previous" while mid-line goes to the start
-    // of that same line's predecessor, not back to the current line's own start
     for (let i = cues.length - 1; i >= 0; i--) {
         if (cues[i].startTime < t - 0.35) {
             target = cues[i];
@@ -364,7 +533,7 @@ function jumpToNextLine() {
     const cues = getSortedCues(track);
 
     if (cues.length === 0) {
-        alert("No subtitle track is active yet. Make sure captions are showing, then try again.");
+        alert("No subtitle track is active yet.");
         return;
     }
 
@@ -393,11 +562,9 @@ function toggleLoopLine(enabled) {
         return;
     }
 
-    // Find the index of the cue currently on screen. Prefer the exact
-    // cue object from the last cuechange event; fall back to matching by time.
     let currentIndex = -1;
 
-    if (lastActiveTrack === track && lastActiveCue) {
+    if (lastActiveCue) {
         currentIndex = cues.indexOf(lastActiveCue);
     }
 
@@ -418,7 +585,6 @@ function toggleLoopLine(enabled) {
     let requested = parseInt(countInput ? countInput.value : "1", 10);
     if (!Number.isFinite(requested) || requested < 1) requested = 1;
 
-    // cap so we never reach before the first available line
     const n = Math.min(requested, currentIndex + 1);
     const startIndex = currentIndex - (n - 1);
 
@@ -427,12 +593,9 @@ function toggleLoopLine(enabled) {
         endTime: cues[currentIndex].endTime
     };
 }
-// ── END ──
-
 
 // INIT PLAYER
 if (video) {
-
     player = new Plyr('#player', {
         controls: [
             'play-large', 'restart', 'rewind', 'play', 'fast-forward',
@@ -448,9 +611,24 @@ if (video) {
         keyboard: { focused: true, global: true }
     });
 
-    setupAccessibility();
+    // Re-bind after Plyr finishes initializing so Plyr doesn't disable the track
+    player.on('ready', () => {
+        if (video.textTracks.length > 0) {
+            bindTrack(video.textTracks[0]);
+        }
+    });
 
-    // ── loop-segment enforcement ──
+    if (video.textTracks.length > 0) {
+        bindTrack(video.textTracks[0]);
+    }
+
+    player.on('languagechange', () => {
+        const idx = player.currentTrack;
+        if (idx >= 0 && video.textTracks[idx]) {
+            bindTrack(video.textTracks[idx]);
+        }
+    });
+
     video.addEventListener("timeupdate", () => {
         if (loopEnabled && loopSegment) {
             if (video.currentTime >= loopSegment.endTime - 0.05) {
@@ -458,46 +636,10 @@ if (video) {
             }
         }
     });
-    // ── END ──
 }
-
-
-// ACCESSIBILITY FUNCTION
-function setupAccessibility() {
-
-    for (let i = 0; i < video.textTracks.length; i++) {
-
-        const track = video.textTracks[i];
-        track.mode = "showing";
-
-        track.addEventListener("cuechange", () => {
-
-            const cue = track.activeCues[0];
-
-            if (cue) {
-                // Decode any escaped markup (e.g. "&lt;i&gt;") before injecting,
-                // so tags render correctly instead of showing up as literal text
-                const safeText = decodeEntities(cue.text);
-
-                // Always update the visible subtitle
-                liveSubtitle.innerHTML = safeText;
-
-                // Track this as the actual active line for nav/loop
-                noteActiveCue(track, cue);
-
-                // Only announce to screen reader when enabled
-                if (srAnnouncementsEnabled) {
-                    captionReader.textContent = htmlToText(safeText);
-                }
-            }
-        });
-    }
-}
-
 
 // EXTERNAL SUBTITLE UPLOAD
 async function uploadSubtitle() {
-
     const fileInput = document.getElementById("subtitleInput");
     const file = fileInput.files[0];
 
@@ -515,6 +657,10 @@ async function uploadSubtitle() {
     });
 
     const data = await response.json();
+    if (!response.ok) {
+        alert(data.error || "Failed to upload subtitle");
+        return;
+    }
 
     const track      = document.createElement("track");
     track.kind       = "subtitles";
@@ -526,36 +672,12 @@ async function uploadSubtitle() {
     video.appendChild(track);
 
     track.addEventListener("load", () => {
-
         const textTrack = video.textTracks[video.textTracks.length - 1];
-        textTrack.mode  = "showing";
-
-        textTrack.addEventListener("cuechange", () => {
-
-            const cue = textTrack.activeCues[0];
-
-            if (cue) {
-                // Decode any escaped markup (e.g. "&lt;i&gt;") before injecting,
-                // so tags render correctly instead of showing up as literal text
-                const safeText = decodeEntities(cue.text);
-
-                // Always update the visible subtitle
-                liveSubtitle.innerHTML = safeText;
-
-                // Track this as the actual active line for nav/loop
-                noteActiveCue(textTrack, cue);
-
-                // Only announce to screen reader when enabled
-                if (srAnnouncementsEnabled) {
-                    captionReader.textContent = htmlToText(safeText);
-                }
-            }
-        });
+        bindTrack(textTrack);
     });
 
     alert("Subtitle Added");
 }
-
 </script>
 </body>
 </html>
