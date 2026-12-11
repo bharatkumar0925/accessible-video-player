@@ -75,7 +75,7 @@ video {
     border-radius: 12px;
 }
 
-/* Hide Plyr's built-in overlay so only #live-subtitle shows (prevents double subtitles) */
+/* Prevent Plyr's native overlay from duplicating #live-subtitle */
 .plyr__captions {
     display: none !important;
 }
@@ -104,6 +104,57 @@ video {
     cursor: pointer;
     user-select: none;
 }
+/* ── END ── */
+
+/* ── Subtitle Delay slider row ── */
+.subtitle-delay-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 16px;
+    padding: 12px 14px;
+    background: #1e1e1e;
+    border-radius: 10px;
+}
+
+.subtitle-delay-row label {
+    font-size: 14px;
+    font-weight: bold;
+}
+
+.subtitle-delay-row button {
+    padding: 8px 14px;
+    font-size: 16px;
+    font-weight: bold;
+    background: #333;
+}
+
+.subtitle-delay-row button:hover {
+    background: #444;
+}
+
+.subtitle-delay-row input[type="range"] {
+    flex: 1;
+    min-width: 160px;
+    max-width: 320px;
+    cursor: pointer;
+    accent-color: #00aaff;
+}
+
+.delay-value-label {
+    font-size: 14px;
+    min-width: 170px;
+    color: #ddd;
+}
+
+.subtitle-delay-row button.reset-btn {
+    padding: 8px 12px;
+    font-size: 13px;
+    font-weight: normal;
+    background: #444;
+}
+/* ── END ── */
 
 /* ── subtitle line navigation + loop row ── */
 .subtitle-nav-row {
@@ -143,59 +194,7 @@ video {
     cursor: pointer;
     user-select: none;
 }
-
-/* ── subtitle delay / sync row ── */
-.subtitle-delay-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 16px;
-    padding: 12px 14px;
-    background: #1e1e1e;
-    border-radius: 10px;
-}
-
-.subtitle-delay-row span.delay-title {
-    font-size: 14px;
-    font-weight: bold;
-    margin-right: 4px;
-}
-
-.subtitle-delay-row button {
-    padding: 7px 11px;
-    font-size: 13px;
-    background: #333;
-}
-
-.subtitle-delay-row button:hover {
-    background: #444;
-}
-
-.subtitle-delay-row button.reset-btn {
-    background: #555;
-}
-
-.subtitle-delay-row button.reset-btn:hover {
-    background: #666;
-}
-
-.subtitle-delay-row input[type="number"] {
-    width: 90px;
-    padding: 7px 8px;
-    border: none;
-    border-radius: 6px;
-    background: #2a2a2a;
-    color: white;
-    font-size: 14px;
-    text-align: center;
-}
-
-.delay-hint {
-    font-size: 12px;
-    color: #aaa;
-    margin-left: 4px;
-}
+/* ── END ── */
 
 #live-subtitle {
     margin-top: 20px;
@@ -256,12 +255,11 @@ video {
             kind="subtitles"
             label="{{ track.lang }}"
             srclang="{{ track.lang }}"
-            src="{{ url_for('static', filename='subtitles/' + track.file) }}"
-            {% if loop.first %}default{% endif %}>
+            src="{{ url_for('static', filename='subtitles/' + track.file) }}">
         {% endfor %}
     </video>
 
-    <!-- EXTERNAL SUBTITLE + CONTROLS -->
+    <!-- EXTERNAL SUBTITLE + SR TOGGLE -->
     <div class="subtitle-panel">
         <h3>Upload External Subtitle</h3>
         <br>
@@ -284,28 +282,32 @@ video {
             Subtitles remain visible on screen when this is off.
         </p>
 
-        <!-- Subtitle Delay / Sync Adjustment -->
+        <!-- Subtitle Delay: Decrease button | Slider | Increase button -->
         <div class="subtitle-delay-row">
-            <span class="delay-title">Subtitle Delay:</span>
-            <button type="button" onclick="adjustSubtitleDelay(-1000)">-1s</button>
-            <button type="button" onclick="adjustSubtitleDelay(-100)">-100ms</button>
-            <button type="button" onclick="adjustSubtitleDelay(-50)">-50ms</button>
+            <label for="subtitleDelaySlider">Subtitle Delay:</label>
+
+            <button
+                type="button"
+                onclick="changeSubtitleDelay(-50)"
+                aria-label="Decrease subtitle delay by 50 milliseconds">−</button>
 
             <input
-                type="number"
-                id="subtitleDelayInput"
-                value="0"
+                type="range"
+                id="subtitleDelaySlider"
+                min="-5000"
+                max="5000"
                 step="50"
-                onchange="setSubtitleDelay(parseInt(this.value, 10) || 0)"
-                aria-label="Subtitle delay in milliseconds">
-            <span style="font-size: 14px;">ms</span>
+                value="0"
+                oninput="setSubtitleDelay(parseInt(this.value, 10))">
 
-            <button type="button" onclick="adjustSubtitleDelay(50)">+50ms</button>
-            <button type="button" onclick="adjustSubtitleDelay(100)">+100ms</button>
-            <button type="button" onclick="adjustSubtitleDelay(1000)">+1s</button>
+            <button
+                type="button"
+                onclick="changeSubtitleDelay(50)"
+                aria-label="Increase subtitle delay by 50 milliseconds">+</button>
+
+            <span id="subtitleDelayLabel" class="delay-value-label">0 ms (0.00s)</span>
+
             <button type="button" class="reset-btn" onclick="setSubtitleDelay(0)">Reset</button>
-
-            <span id="delayStatusText" class="delay-hint">(0.00s — on time)</span>
         </div>
 
         <!-- subtitle-line navigation + loop -->
@@ -332,7 +334,7 @@ video {
         </div>
     </div>
 
-    <!-- LIVE SUBTITLE (single visible display) -->
+    <!-- LIVE SUBTITLE (always visible) -->
     <div id="live-subtitle"></div>
 
     <!-- SCREEN READER (controlled by toggle) -->
@@ -353,13 +355,6 @@ const liveSubtitle   = document.getElementById("live-subtitle");
 let player = null;
 let srAnnouncementsEnabled = true;
 
-let activeTextTrack   = null;
-let lastActiveCue     = null;
-let subtitleDelayMs   = 0;
-
-let loopEnabled = false;
-let loopSegment = null;
-
 function decodeEntities(str) {
     const txt = document.createElement("textarea");
     txt.innerHTML = str;
@@ -379,7 +374,9 @@ function toggleSRAnnouncements(enabled) {
     }
 }
 
-// ── Subtitle Delay / Offset Logic ──
+// ── Subtitle Delay (ms) ──
+let subtitleDelayMs = 0;
+
 function applyDelayToTrack(track) {
     if (!track || !track.cues) return;
     const offsetSec = subtitleDelayMs / 1000;
@@ -397,103 +394,47 @@ function applyDelayToTrack(track) {
     }
 }
 
-function updateDelayUI() {
-    const input = document.getElementById("subtitleDelayInput");
-    const status = document.getElementById("delayStatusText");
-    if (input) input.value = subtitleDelayMs;
+function setSubtitleDelay(newMs) {
+    subtitleDelayMs = Math.max(-5000, Math.min(5000, newMs || 0));
 
-    if (status) {
+    const slider = document.getElementById("subtitleDelaySlider");
+    const label  = document.getElementById("subtitleDelayLabel");
+
+    if (slider) slider.value = subtitleDelayMs;
+
+    if (label) {
         const sec = (Math.abs(subtitleDelayMs) / 1000).toFixed(2);
         if (subtitleDelayMs < 0) {
-            status.textContent = `(${sec}s earlier / before)`;
+            label.textContent = `${subtitleDelayMs} ms (${sec}s before)`;
         } else if (subtitleDelayMs > 0) {
-            status.textContent = `(${sec}s later / after)`;
+            label.textContent = `+${subtitleDelayMs} ms (${sec}s after)`;
         } else {
-            status.textContent = `(0.00s — on time)`;
+            label.textContent = `0 ms (0.00s)`;
+        }
+    }
+
+    if (video && video.textTracks) {
+        for (let i = 0; i < video.textTracks.length; i++) {
+            applyDelayToTrack(video.textTracks[i]);
         }
     }
 }
 
-function setSubtitleDelay(newDelayMs) {
-    subtitleDelayMs = Number.isFinite(newDelayMs) ? newDelayMs : 0;
-    updateDelayUI();
-
-    const track = resolveActiveTrack();
-    if (track) {
-        applyDelayToTrack(track);
-        renderActiveCues(track);
-    }
-}
-
-function adjustSubtitleDelay(deltaMs) {
+function changeSubtitleDelay(deltaMs) {
     setSubtitleDelay(subtitleDelayMs + deltaMs);
 }
-// ── END Delay Logic ──
+// ── END Subtitle Delay ──
 
-function renderActiveCues(track) {
-    if (!track || !track.activeCues || track.activeCues.length === 0) {
-        liveSubtitle.innerHTML = "";
-        return;
-    }
+// ── subtitle-line navigation + loop state ──
+let lastActiveTrack = null;
+let lastActiveCue   = null;
 
-    const uniqueLines = [];
-    const seen = new Set();
+let loopEnabled = false;
+let loopSegment = null;
 
-    for (let i = 0; i < track.activeCues.length; i++) {
-        const safeText = decodeEntities(track.activeCues[i].text).trim();
-        if (safeText && !seen.has(safeText)) {
-            seen.add(safeText);
-            uniqueLines.push(safeText);
-        }
-    }
-
-    const combinedHTML = uniqueLines.join("<br>");
-    liveSubtitle.innerHTML = combinedHTML;
-    lastActiveCue = track.activeCues[0];
-
-    if (srAnnouncementsEnabled) {
-        const plain = htmlToText(combinedHTML);
-        // Clear briefly so identical consecutive lines still re-trigger screen readers
-        captionReader.textContent = "";
-        setTimeout(() => {
-            if (srAnnouncementsEnabled) {
-                captionReader.textContent = plain;
-            }
-        }, 10);
-    }
-}
-
-function bindTrack(track) {
-    if (!track) return;
-
-    for (let i = 0; i < video.textTracks.length; i++) {
-        if (video.textTracks[i] !== track) {
-            video.textTracks[i].mode = "disabled";
-        }
-    }
-
-    // Keep track in "showing" so cuechange fires reliably;
-    // CSS (.plyr__captions { display: none }) prevents double rendering
-    track.mode = "showing";
-    activeTextTrack = track;
-
-    const onLoadedOrChange = () => {
-        applyDelayToTrack(track);
-        renderActiveCues(track);
-    };
-
-    if (!track._boundCustomEvents) {
-        track._boundCustomEvents = true;
-        track.addEventListener("cuechange", () => {
-            renderActiveCues(track);
-        });
-    }
-
-    if (track.cues && track.cues.length > 0) {
-        onLoadedOrChange();
-    } else {
-        setTimeout(onLoadedOrChange, 200);
-    }
+function noteActiveCue(track, cue) {
+    lastActiveTrack = track;
+    lastActiveCue = cue;
 }
 
 function getSortedCues(track) {
@@ -502,8 +443,14 @@ function getSortedCues(track) {
 }
 
 function resolveActiveTrack() {
-    if (activeTextTrack) return activeTextTrack;
-    return video && video.textTracks.length > 0 ? video.textTracks[0] : null;
+    if (lastActiveTrack) return lastActiveTrack;
+
+    for (let i = 0; i < video.textTracks.length; i++) {
+        const t = video.textTracks[i];
+        if (t.mode === "showing" && t.cues && t.cues.length > 0) return t;
+    }
+
+    return video.textTracks.length > 0 ? video.textTracks[0] : null;
 }
 
 function jumpToPreviousLine() {
@@ -511,7 +458,7 @@ function jumpToPreviousLine() {
     const cues = getSortedCues(track);
 
     if (cues.length === 0) {
-        alert("No subtitle track is active yet.");
+        alert("No subtitle track is active yet. Make sure captions are showing, then try again.");
         return;
     }
 
@@ -533,7 +480,7 @@ function jumpToNextLine() {
     const cues = getSortedCues(track);
 
     if (cues.length === 0) {
-        alert("No subtitle track is active yet.");
+        alert("No subtitle track is active yet. Make sure captions are showing, then try again.");
         return;
     }
 
@@ -564,7 +511,7 @@ function toggleLoopLine(enabled) {
 
     let currentIndex = -1;
 
-    if (lastActiveCue) {
+    if (lastActiveTrack === track && lastActiveCue) {
         currentIndex = cues.indexOf(lastActiveCue);
     }
 
@@ -593,9 +540,43 @@ function toggleLoopLine(enabled) {
         endTime: cues[currentIndex].endTime
     };
 }
+// ── END ──
+
+// Shared handler for rendering active cues without duplicates
+function handleTrackCueChange(track) {
+    if (!track.activeCues || track.activeCues.length === 0) {
+        return;
+    }
+
+    // Deduplicate identical lines if a subtitle file has overlapping duplicate entries
+    const uniqueLines = [];
+    const seen = new Set();
+
+    for (let i = 0; i < track.activeCues.length; i++) {
+        const decoded = decodeEntities(track.activeCues[i].text).trim();
+        if (decoded && !seen.has(decoded)) {
+            seen.add(decoded);
+            uniqueLines.push(decoded);
+        }
+    }
+
+    const safeText = uniqueLines.join("<br>");
+
+    // Update visible subtitle
+    liveSubtitle.innerHTML = safeText;
+
+    // Track active line for nav/loop
+    noteActiveCue(track, track.activeCues[0]);
+
+    // Announce to screen reader when enabled
+    if (srAnnouncementsEnabled) {
+        captionReader.textContent = htmlToText(safeText);
+    }
+}
 
 // INIT PLAYER
 if (video) {
+
     player = new Plyr('#player', {
         controls: [
             'play-large', 'restart', 'rewind', 'play', 'fast-forward',
@@ -611,23 +592,7 @@ if (video) {
         keyboard: { focused: true, global: true }
     });
 
-    // Re-bind after Plyr finishes initializing so Plyr doesn't disable the track
-    player.on('ready', () => {
-        if (video.textTracks.length > 0) {
-            bindTrack(video.textTracks[0]);
-        }
-    });
-
-    if (video.textTracks.length > 0) {
-        bindTrack(video.textTracks[0]);
-    }
-
-    player.on('languagechange', () => {
-        const idx = player.currentTrack;
-        if (idx >= 0 && video.textTracks[idx]) {
-            bindTrack(video.textTracks[idx]);
-        }
-    });
+    setupAccessibility();
 
     video.addEventListener("timeupdate", () => {
         if (loopEnabled && loopSegment) {
@@ -638,8 +603,27 @@ if (video) {
     });
 }
 
-// EXTERNAL SUBTITLE UPLOAD
+// ACCESSIBILITY FUNCTION (restored from your original version)
+function setupAccessibility() {
+
+    for (let i = 0; i < video.textTracks.length; i++) {
+
+        const track = video.textTracks[i];
+        track.mode = "showing";
+
+        if (subtitleDelayMs !== 0) {
+            applyDelayToTrack(track);
+        }
+
+        track.addEventListener("cuechange", () => {
+            handleTrackCueChange(track);
+        });
+    }
+}
+
+// EXTERNAL SUBTITLE UPLOAD (restored from your original version)
 async function uploadSubtitle() {
+
     const fileInput = document.getElementById("subtitleInput");
     const file = fileInput.files[0];
 
@@ -657,10 +641,6 @@ async function uploadSubtitle() {
     });
 
     const data = await response.json();
-    if (!response.ok) {
-        alert(data.error || "Failed to upload subtitle");
-        return;
-    }
 
     const track      = document.createElement("track");
     track.kind       = "subtitles";
@@ -672,12 +652,22 @@ async function uploadSubtitle() {
     video.appendChild(track);
 
     track.addEventListener("load", () => {
+
         const textTrack = video.textTracks[video.textTracks.length - 1];
-        bindTrack(textTrack);
+        textTrack.mode  = "showing";
+
+        if (subtitleDelayMs !== 0) {
+            applyDelayToTrack(textTrack);
+        }
+
+        textTrack.addEventListener("cuechange", () => {
+            handleTrackCueChange(textTrack);
+        });
     });
 
     alert("Subtitle Added");
 }
+
 </script>
 </body>
 </html>
